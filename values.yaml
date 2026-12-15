@@ -10,6 +10,12 @@ gluesyncCoreHub:
   name: "core-hub"
   image: "molo17/gluesync-core-hub"
   tag: "latest" # Specify version tag here (e.g., "2.2.6.1" or "latest")
+  # Extra environment variables for the Core Hub container, as a list of Kubernetes env entries. Empty by default.
+  # Example (cap the JVM heap and enable native memory tracking):
+  # extraEnv:
+  #   - name: JAVA_TOOL_OPTIONS
+  #     value: "-Xmx3g -XX:NativeMemoryTracking=summary"
+  extraEnv: []
 
 gluesyncChronos:
   name: "chronos"
