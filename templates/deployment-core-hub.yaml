@@ -34,6 +34,9 @@ spec:
               value: "/grafana/d/fecxnzptcq8zkd/core-hub-metrics"
             - name: TZ
               value: "UTC"
+            {{- with .Values.gluesyncCoreHub.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           ports:
             - containerPort: 1717
               protocol: TCP
