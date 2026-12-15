@@ -19,6 +19,9 @@ spec:
       app.kubernetes.io/instance: {{ .Release.Name }}
   template:
     metadata:
+      annotations:
+        # Prometheus reads its config only at start: a changed scrape list restarts the pod.
+        checksum/config: {{ include (print $.Template.BasePath "/configmap-prometheus.yaml") . | sha256sum }}
       labels:
         app.kubernetes.io/name: {{ include "gluesync.name" . }}-prometheus
         app.kubernetes.io/instance: {{ .Release.Name }}
