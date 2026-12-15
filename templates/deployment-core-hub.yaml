@@ -32,6 +32,10 @@ spec:
               value: "/opt/gluesync/shared/logback.xml"
             - name: GRAFANA_REMOTE_ADDRESS
               value: "/grafana/d/fecxnzptcq8zkd/core-hub-metrics"
+            # Where Core Hub reaches Grafana when it relays /grafana for a browser that opens it through Oneglue
+            # (that request comes over the Oneglue tunnel, not through Traefik). Core Hub's default is http://grafana:3000.
+            - name: GRAFANA_INTERNAL_URL
+              value: "http://{{ include "gluesync.fullname" . }}-grafana:3000"
             - name: TZ
               value: "UTC"
           ports:

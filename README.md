@@ -200,6 +200,8 @@ grafana:
 
 Alternatively, have the outer proxy pass the original `Host` header through.
 
+When the Core Hub is opened through Oneglue, the browser's requests reach Core Hub over the Oneglue tunnel instead of through Traefik, and Core Hub relays `/grafana` to Grafana itself. The chart points it at the Grafana service with `GRAFANA_INTERNAL_URL` (`http://<release>-grafana:3000`); this needs a Core Hub that has the relay.
+
 ### Service Ports
 
 | Port | Service | Protocol | Description |
