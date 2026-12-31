@@ -175,9 +175,9 @@ To install without GKO: `--set operator.enabled=false`. Core Hub then cannot upd
 Before you run `helm upgrade` on an install made with chart 0.4.0 or older:
 
 1. Update the CRD, because Helm installs it but never upgrades it: `kubectl apply -f crds/`.
-2. Check your Traefik. The routes now use the MOLO17 error pages, which need the `molo17/traefik` image. With any other Traefik, the upstream image that older versions of this chart installed included, add `--set errorPages.enabled=false`, or every route answers an error. The `deploy-*.sh` scripts do this for you.
+2. Check your Traefik. The routes now use the MOLO17 error pages, which need the `molo17/traefik` image. With any other Traefik, the upstream image that older versions of this chart installed included, set `errorPages.enabled: false` in `values.yaml`, or pass it on this and every later `helm upgrade`: without it every route answers an error. The `deploy-*.sh` scripts check this on each run.
 3. Grafana and Prometheus now open only for users signed in to Core Hub, who see the dashboards read-only without a Grafana login. If something outside the cluster reads `/prometheus`, set `monitoringAccess.prometheus=false`. To go back to the previous behaviour for both, set `monitoringAccess.coreHubSession=false`.
-4. The images move from `latest` to the versions in `values.yaml`. Versions that GKO already set are kept.
+4. With GKO, images that run `latest` move to the versions in `values.yaml`. Any other running version is kept, the Grafana and Prometheus of chart 0.4.0 included: they move with the next update you start from the Core Hub UI.
 
 ## Disaster recovery
 
