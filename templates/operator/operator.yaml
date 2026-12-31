@@ -34,11 +34,11 @@ rules:
     verbs: [get, list, watch, delete]
   - apiGroups: [""]
     resources: [secrets]
-    resourceNames: [{{ printf "%s-shared" $fullname | quote }}]
+    resourceNames: [{{ include "gluesync.sharedSecretName" . | quote }}{{ with .Values.secrets.existingLicenseSecret }}, {{ . | quote }}{{ end }}]
     verbs: [get]
-  # Disaster recovery (Core Hub UI, Settings, Disaster Recovery): the Secret with
-  # the GS_DR_* variables, its backup, the Service of ports 1718 and 1719, and the
-  # claim of the Chronos data. create cannot be limited to names.
+  # Disaster recovery set up from the Core Hub UI: the Secret with the GS_DR_*
+  # variables, its backup, the Service of 1718/1719, the Chronos claim.
+  # create cannot be limited to names.
   - apiGroups: [""]
     resources: [secrets, services]
     verbs: [create]
@@ -53,16 +53,33 @@ rules:
   - apiGroups: [""]
     resources: [persistentvolumeclaims]
     verbs: [get]
-  # Courier inbound heal: GKO adds the port 8090 of Core Hub's Service and the
-  # IngressRoute of /api-inbound/ to an install that lacks them (patches Traefik's
-  # Deployment and Service with the rules above and these).
+  # Courier inbound heal: on an install made before the kit shipped Courier, GKO
+  # adds port 8090 to Core Hub's Service and to Traefik's, and the IngressRoute of
+  # /api-inbound/ (Traefik's Deployment is patched with the apps rule above).
   - apiGroups: [""]
     resources: [services]
     verbs: [get, list, watch, patch]
+  {{- if .Values.ingress.enabled }}
+  # patch on ingressroutes and the middlewares: on an install made before the kit
+  # gated them, the Grafana and Prometheus routes get the Core Hub session Middleware
   - apiGroups: [traefik.io]
     resources: [ingressroutes]
+    verbs: [get, list, watch, create, patch]
+  - apiGroups: [traefik.io]
+    resources: [middlewares]
     verbs: [get, list, watch, create]
-  - apiGroups: ["", events.k8s.io]
+  {{- end }}
+  # Chronos scrape heal: the Prometheus ConfigMap gets a gluesync-chronos job.
+  # Prometheus' restart is covered by the apps rule.
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, patch]
+  # list: the kubelet's Pulling and Pulled events show how far a Core Hub or
+  # module image pull has got during an update (status.update.pull).
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch, list]
+  - apiGroups: [events.k8s.io]
     resources: [events]
     verbs: [create, patch]
   # Leader election: during GKO's own update the old and the new pod run side by side.
@@ -123,6 +140,9 @@ spec:
         app.kubernetes.io/instance: {{ .Release.Name }}
     spec:
       serviceAccountName: {{ $op }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         seccompProfile:
@@ -141,13 +161,13 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            - name: TZ
+              value: {{ include "gluesync.timezone" . | quote }}
             # GKO's own update; env, not flags: an older GKO ignores them.
             - name: GKO_SELF_UPDATE
               value: {{ .Values.operator.selfUpdate.enabled | quote }}
             - name: GKO_SELF_UPDATE_DELAY
               value: "{{ .Values.operator.selfUpdate.delaySeconds }}s"
-            - name: TZ
-              value: "UTC"
           ports:
             - name: api
               containerPort: 1717
@@ -176,7 +196,7 @@ spec:
       volumes:
         - name: tls
           secret:
-            secretName: {{ $fullname }}-tls
+            secretName: {{ include "gluesync.tlsSecretName" . }}
 ---
 apiVersion: v1
 kind: Service
@@ -194,6 +214,7 @@ spec:
     - name: https-1717
       port: 1717
       targetPort: api
+{{- if .Values.ingress.enabled }}
 ---
 # The Core Hub UI reaches Conductor at /conductor/api, as in the Docker kit.
 apiVersion: traefik.io/v1alpha1
@@ -230,9 +251,14 @@ spec:
           scheme: https
           serversTransport: insecure-transport
   tls: {}
+{{- end }}
 ---
 {{- /* Keep the version the operator or the UI set since install: Helm never reverts an update. */ -}}
-{{- $live := lookup "gluesync.molo17.com/v1alpha1" "GluesyncPlatform" .Release.Namespace "gluesync" -}}
+{{- $live := dict -}}
+{{- /* Only when the cluster serves the API: on a first install Helm 4 fails a lookup of a kind whose CRD it has not created yet. */ -}}
+{{- if and (include "gluesync.keepLiveVersions" .) (.Capabilities.APIVersions.Has "gluesync.molo17.com/v1alpha1") -}}
+{{- $live = lookup "gluesync.molo17.com/v1alpha1" "GluesyncPlatform" .Release.Namespace "gluesync" -}}
+{{- end -}}
 {{- $version := toString .Values.gluesyncCoreHub.tag -}}
 {{- $modules := dict -}}
 {{- $requestID := "" -}}
@@ -264,13 +290,26 @@ spec:
   updatePolicy: {{ .Values.operator.updatePolicy }}
   stability: {{- toYaml .Values.operator.stability | nindent 4 }}
   maintenance: {{- toYaml .Values.operator.maintenance | nindent 4 }}
+  {{- with .Values.operator.disasterRecovery }}
+  disasterRecovery: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- if not .Values.ingress.enabled }}
+  # No Traefik objects (ingress.enabled=false): GKO has no IngressRoute or entry point to add for Courier inbound.
+  courierInbound:
+    disabled: true
+  {{- end }}
   coreHub:
     url: "https://{{ $fullname }}-core-hub:1717"
     insecureSkipVerify: true
     moduleAuth:
       licenseSecretRef:
-        name: {{ $fullname }}-shared
+        {{- if .Values.secrets.existingLicenseSecret }}
+        name: {{ .Values.secrets.existingLicenseSecret | quote }}
+        key: {{ .Values.secrets.existingLicenseSecretKey | default "gs-license.dat" | quote }}
+        {{- else }}
+        name: {{ include "gluesync.sharedSecretName" . }}
         key: gs-license.dat
+        {{- end }}
       tag: conductor
       advertisePort: 1717
       advertiseScheme: https

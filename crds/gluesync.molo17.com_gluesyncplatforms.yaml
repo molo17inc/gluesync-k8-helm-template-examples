@@ -78,7 +78,7 @@ spec:
                     description: |-
                       ModuleAuth connects the operator to Core Hub as an external module, the way
                       Chronos and Conductor do: the license authenticates it and Core Hub hands out
-                      an EXTERNAL_MODULE token for as long as the connection lasts.
+                      an EXTERNAL_MODULE token, renewed with a new handshake when Core Hub refuses it.
                     properties:
                       advertisePort:
                         default: 1717
@@ -130,6 +130,83 @@ spec:
                     description: 'URL of Core Hub''s REST API. Empty: https://<core-hub
                       service>:1717.'
                     type: string
+                type: object
+              courierInbound:
+                description: |-
+                  CourierInbound controls the heal of Courier inbound (port 8090 of Core Hub,
+                  the /api-inbound/ IngressRoute, Traefik's courier entry point).
+                properties:
+                  disabled:
+                    description: Disabled stops GKO from adding what Courier inbound
+                      lacks.
+                    type: boolean
+                type: object
+              disasterRecovery:
+                description: |-
+                  DisasterRecovery shapes the disaster-recovery site GKO builds when the Core
+                  Hub UI sets one up (Settings, Disaster Recovery). Nothing here turns it on.
+                properties:
+                  chronosDataOwner:
+                    description: |-
+                      ChronosDataOwner gives the Chronos data to the user of Core Hub, the way
+                      Conductor does, when Core Hub runs with a runAsUser other than root: an init
+                      container running as root chowns it at every start of Core Hub. (Started as
+                      root, as in the kit, the Core Hub image does it itself.) Set it to false
+                      where Pod Security forbids root containers, and make the data writable for
+                      Core Hub yourself (an fsGroup, for example). Default true.
+                    type: boolean
+                  peerControlURL:
+                    description: |-
+                      PeerControlURL is GS_DR_PEER_CONTROL_URL, for a peer that publishes its
+                      control port elsewhere than the host of its URL on 1719.
+                    type: string
+                  peerSink:
+                    description: |-
+                      PeerSink is GS_DR_PEER_SINK (host:port), for a peer that publishes its sink
+                      elsewhere than the host of its URL on 1718 (a NodePort, for example).
+                    type: string
+                  service:
+                    description: |-
+                      Service publishes the replication sink (1718) and the control port (1719)
+                      of Core Hub to the other site.
+                    properties:
+                      annotations:
+                        additionalProperties:
+                          type: string
+                        description: Annotations of the Service, for example to ask
+                          for an internal load balancer.
+                        type: object
+                      controlNodePort:
+                        format: int32
+                        type: integer
+                      loadBalancerClass:
+                        description: LoadBalancerClass of a LoadBalancer Service.
+                        type: string
+                      loadBalancerIP:
+                        description: LoadBalancerIP asks for a fixed address where
+                          the provider supports it.
+                        type: string
+                      loadBalancerSourceRanges:
+                        description: 'LoadBalancerSourceRanges limits who reaches
+                          the ports: the other site.'
+                        items:
+                          type: string
+                        type: array
+                      sinkNodePort:
+                        description: SinkNodePort and ControlNodePort pin the node
+                          ports of a NodePort Service.
+                        format: int32
+                        type: integer
+                      type:
+                        description: |-
+                          Type of the Service: LoadBalancer (default), NodePort, or ClusterIP when you
+                          publish the ports yourself.
+                        enum:
+                        - LoadBalancer
+                        - NodePort
+                        - ClusterIP
+                        type: string
+                    type: object
                 type: object
               imageRegistry:
                 description: |-
@@ -184,8 +261,11 @@ spec:
                 properties:
                   maxWaitSeconds:
                     default: 180
-                    description: MaxWaitSeconds from the image change until the component
-                      must have passed.
+                    description: |-
+                      MaxWaitSeconds from the moment the new container has started until the
+                      component must have passed. The image pull does not count against it, and
+                      no timeout ever rolls Core Hub back: a pull is waited for as long as the
+                      kubelet retries it, with its progress in status.update.pull.
                     format: int32
                     minimum: 10
                     type: integer
@@ -300,6 +380,51 @@ spec:
                   - type
                   type: object
                 type: array
+              disasterRecovery:
+                description: DisasterRecovery is the disaster-recovery setup GKO made,
+                  if any.
+                properties:
+                  address:
+                    description: Address of the Service the other site reaches, once
+                      known.
+                    type: string
+                  enabled:
+                    description: 'Enabled: Core Hub runs with GS_DR_ENABLED=true.'
+                    type: boolean
+                  failoverMode:
+                    type: string
+                  lastChange:
+                    description: LastChange is the outcome of the last setup, join
+                      or disable.
+                    properties:
+                      action:
+                        description: 'Action: setup-first, join or disable.'
+                        type: string
+                      finishedAt:
+                        format: date-time
+                        type: string
+                      message:
+                        type: string
+                      result:
+                        description: 'Result: Succeeded or Failed (rolled back).'
+                        type: string
+                    required:
+                    - action
+                    - finishedAt
+                    - result
+                    type: object
+                  managed:
+                    description: 'Managed: GKO set it up (GS_DR_MANAGED_BY=gko), not
+                      variables set by hand.'
+                    type: boolean
+                  nodeId:
+                    type: string
+                  peerUrl:
+                    type: string
+                required:
+                - enabled
+                - managed
+                type: object
               history:
                 items:
                   description: HistoryEntry is one finished update.
@@ -399,6 +524,13 @@ spec:
                   UpdateStatus is the update in progress. It holds everything a restarted
                   operator needs to carry on from the last finished step.
                 properties:
+                  containerStartedAt:
+                    description: |-
+                      ContainerStartedAt is when the component being checked was first seen
+                      with its new container started. The readiness deadline (maxWaitSeconds)
+                      counts from here; before it no clock runs (see Pull).
+                    format: date-time
+                    type: string
                   drainListed:
                     description: DrainListed is true once PausedPipelines holds the
                       list to pause.
@@ -406,6 +538,11 @@ spec:
                   drainRequested:
                     description: DrainRequested is true once every listed pipeline
                       was asked to enter maintenance.
+                    type: boolean
+                  drainSkipped:
+                    description: |-
+                      DrainSkipped: Core Hub was down when the drain began, so no pipeline could
+                      be syncing and none was put into maintenance.
                     type: boolean
                   failResult:
                     description: 'FailResult is the attempt result once the update
@@ -442,6 +579,45 @@ spec:
                     description: PreviousImages per component name, recorded before
                       anything is patched.
                     type: object
+                  pull:
+                    description: |-
+                      Pull is the progress of the new image of the component being updated:
+                      what the kubelet is doing with it, from the pod status and its events.
+                    properties:
+                      duration:
+                        description: Duration of the pull, from the kubelet's Pulled
+                          event ("1m2.3s").
+                        type: string
+                      image:
+                        type: string
+                      message:
+                        description: Message is the kubelet's last word on the pull
+                          (its error while retrying).
+                        type: string
+                      phase:
+                        description: |-
+                          Phase: Scheduling, Pulling, Retrying (a pull error the kubelet retries),
+                          Failed (a pull the registry refuses), Pulled, Started.
+                        type: string
+                      retries:
+                        description: Retries the kubelet made after a failed pull.
+                        format: int32
+                        type: integer
+                      since:
+                        description: Since is when the phase began, as far as the
+                          operator could tell.
+                        format: date-time
+                        type: string
+                      sizeBytes:
+                        description: SizeBytes of the pulled image, from the kubelet's
+                          Pulled event.
+                        format: int64
+                        type: integer
+                    required:
+                    - image
+                    - phase
+                    - since
+                    type: object
                   restartBaseline:
                     description: RestartBaseline is the restart count when StableSince
                       was set.
@@ -473,6 +649,12 @@ spec:
                     items:
                       type: string
                     type: array
+                  rollbackSkipped:
+                    description: |-
+                      RollbackSkipped: Core Hub failed after its new container had started, so
+                      it was left on the new version instead of being rolled back (it may already
+                      have migrated its database, which the previous version cannot open).
+                    type: boolean
                   stableSince:
                     description: StableSince is when the component being checked was
                       first seen Ready.

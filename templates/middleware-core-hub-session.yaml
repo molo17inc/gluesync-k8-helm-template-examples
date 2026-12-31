@@ -1,0 +1,23 @@
+{{- if and .Values.ingress.enabled .Values.monitoringAccess.coreHubSession }}
+# Signed in to Core Hub or no access: Traefik asks Core Hub (GET /authentication/me)
+# whether the browser's session is valid before it lets a request through to Grafana
+# or Prometheus. Core Hub answers 200 for a valid session and 401 otherwise.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {{ include "gluesync.fullname" . }}-core-hub-session
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ include "gluesync.name" . }}-core-hub-session
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  forwardAuth:
+    address: "https://{{ include "gluesync.fullname" . }}-core-hub.{{ .Release.Namespace }}.svc:1717/authentication/me"
+    # Core Hub's certificate is self-signed, as for the Core Hub route (insecure-transport)
+    tls:
+      insecureSkipVerify: true
+    authRequestHeaders:
+      - Cookie
+      - Authorization
+{{- end }}

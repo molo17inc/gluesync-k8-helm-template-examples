@@ -1,0 +1,49 @@
+{{- if include "gluesync.drOn" . }}
+{{- $svc := .Values.disasterRecovery.service }}
+# Disaster recovery: the replication sink (1718) and the control port (1719) of
+# Core Hub, for the other site. Chronos reaches the control port through it too.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "gluesync.drName" . }}
+  labels:
+    app.kubernetes.io/name: {{ include "gluesync.name" . }}-dr
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+  {{- with $svc.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ $svc.type | default "LoadBalancer" }}
+  # The other site reaches the control port of a standby too.
+  publishNotReadyAddresses: true
+  {{- if eq ($svc.type | default "LoadBalancer") "LoadBalancer" }}
+  {{- with $svc.loadBalancerClass }}
+  loadBalancerClass: {{ . }}
+  {{- end }}
+  {{- with $svc.loadBalancerIP }}
+  loadBalancerIP: {{ . }}
+  {{- end }}
+  {{- with $svc.loadBalancerSourceRanges }}
+  loadBalancerSourceRanges: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- end }}
+  ports:
+    - name: dr-sink
+      protocol: TCP
+      port: 1718
+      targetPort: 1718
+      {{- if and (eq ($svc.type | default "LoadBalancer") "NodePort") $svc.sinkNodePort }}
+      nodePort: {{ $svc.sinkNodePort }}
+      {{- end }}
+    - name: dr-control
+      protocol: TCP
+      port: 1719
+      targetPort: 1719
+      {{- if and (eq ($svc.type | default "LoadBalancer") "NodePort") $svc.controlNodePort }}
+      nodePort: {{ $svc.controlNodePort }}
+      {{- end }}
+  selector:
+    app.kubernetes.io/name: {{ include "gluesync.name" . }}-core-hub
+    app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
