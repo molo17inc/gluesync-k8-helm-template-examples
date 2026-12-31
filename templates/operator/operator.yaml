@@ -263,7 +263,10 @@ spec:
 {{- $modules := dict -}}
 {{- $requestID := "" -}}
 {{- if $live -}}
+{{- /* A live "latest" comes from an old values.yaml, never from an update: the values.yaml tag replaces it, as in gluesync.image. */ -}}
+{{- if ne (toString $live.spec.version) "latest" -}}
 {{- $version = default $version $live.spec.version -}}
+{{- end -}}
 {{- $modules = default (dict) $live.spec.modules -}}
 {{- $requestID = default "" $live.spec.requestID -}}
 {{- end }}

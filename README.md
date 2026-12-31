@@ -170,6 +170,15 @@ GKO signs in to Core Hub with your licence (`secrets.license`) and serves its AP
 
 To install without GKO: `--set operator.enabled=false`. Core Hub then cannot update itself from the UI: change the image tags in `values.yaml` and run `helm upgrade`.
 
+### Upgrading from an older version of this chart
+
+Before you run `helm upgrade` on an install made with chart 0.4.0 or older:
+
+1. Update the CRD, because Helm installs it but never upgrades it: `kubectl apply -f crds/`.
+2. Check your Traefik. The routes now use the MOLO17 error pages, which need the `molo17/traefik` image. With any other Traefik, the upstream image that older versions of this chart installed included, add `--set errorPages.enabled=false`, or every route answers an error. The `deploy-*.sh` scripts do this for you.
+3. Grafana and Prometheus now open only for users signed in to Core Hub, who see the dashboards read-only without a Grafana login. If something outside the cluster reads `/prometheus`, set `monitoringAccess.prometheus=false`. To go back to the previous behaviour for both, set `monitoringAccess.coreHubSession=false`.
+4. The images move from `latest` to the versions in `values.yaml`. Versions that GKO already set are kept.
+
 ## Disaster recovery
 
 A disaster-recovery (DR) pair is two complete Gluesync sites: the active one serves, the standby follows it about a second behind and takes over when the active one is lost. Core Hub and Chronos do the replication, failover and fencing; the chart and GKO only build each site. How a pair works, the ports and every `GS_DR_*` variable: [Set up a disaster-recovery pair](https://docs.molo17.com/gluesync/latest/learn/how-to-set-up-a-disaster-recovery-pair.html).
@@ -445,7 +454,7 @@ helm upgrade <release> . -n <namespace> --reset-then-reuse-values --set secrets.
 
 The chart then renders no license: `secrets.license` is ignored, and the shared Secret (also yours, with `secrets.existingSecret`) needs no `gs-license.dat`. Core Hub and Chronos read both Secrets through one projected volume, and GKO reads the license Secret. Create it before the install: the pods do not start without it. Replacing its content restarts nothing: the kubelet updates the mounted file within a couple of minutes, and Core Hub reads it again every hour. On an install that already runs, the first `helm upgrade` that sets the value restarts Core Hub and Chronos once, since their volume changes. Keep the value on every later `helm upgrade`, with `--reset-then-reuse-values` or in your values file: without it the license of `values.yaml` is used again. Not with `--reuse-values`, which ignores the `values.yaml` of a newer chart, its image tags included. The `deploy-*.sh` scripts do not pass it: set `existingLicenseSecret` in `values.yaml` before you run one.
 
-`bootstrap-core-hub.json` holds Core Hub's `storageKey` and `apiTokenSecret`. It is a ConfigMap by default; `bootstrap.asSecret=true` renders it as the Secret `gluesync-bootstrap` instead.
+`bootstrap-core-hub.json` holds Core Hub's `storageKey` and `apiTokenSecret`. This public chart does not include it: put yours next to `values.yaml`, or name a Secret in `bootstrap.existingSecret`. It is a ConfigMap by default; `bootstrap.asSecret=true` renders it as the Secret `gluesync-bootstrap` instead.
 
 The Grafana admin password defaults to `password`: change `grafana.adminPassword` or use `grafana.existingSecret`.
 

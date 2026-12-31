@@ -23,9 +23,9 @@ ConfigMap. Dashboards and the dashboard provider are included in the
 
 ## Customize storage
 
-Edit the supplied `values.yaml`; do not replace it with the blank values from
-the public chart example because the generated file also contains the trial
-licence and security material.
+Edit `values.yaml`. If you have a kit from Gluesync, edit the one in the kit:
+it also contains your licence and security material, which this public chart
+leaves blank.
 
 ```yaml
 persistence:

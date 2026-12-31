@@ -166,7 +166,7 @@ resources:
 # Secrets - these should be provided during deployment
 # You can override these with --set-file or by creating a secrets.yaml
 secrets:
-  jks: "" # Java KeyStore (base64 will be applied automatically)
+  jks: "" # Java KeyStore, already base64-encoded
   securityConfig: "" # security-config.json content
   license: "" # gs-license.dat content
   logback: "" # logback.xml content
