@@ -20,6 +20,24 @@ spec:
         app.kubernetes.io/name: {{ include "gluesync.name" . }}-core-hub
         app.kubernetes.io/instance: {{ .Release.Name }}
     spec:
+      {{- if include "gluesync.drOn" . }}
+      # Disaster recovery: Litestream pushes its last writes when Core Hub stops.
+      terminationGracePeriodSeconds: 60
+      {{- if ne (.Values.persistence.accessMode | default "ReadWriteOnce") "ReadWriteMany" }}
+      # The Chronos claim is ReadWriteOnce: Core Hub runs on the node of Chronos.
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: {{ include "gluesync.name" . }}-chronos
+                  app.kubernetes.io/instance: {{ .Release.Name }}
+      {{- end }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: gluesync-core-hub
           image: {{ include "gluesync.image" (dict "ctx" . "kind" "StatefulSet" "name" (printf "%s-core-hub" (include "gluesync.fullname" .)) "container" "gluesync-core-hub" "image" .Values.gluesyncCoreHub.image "tag" .Values.gluesyncCoreHub.tag) | quote }}
@@ -37,7 +55,10 @@ spec:
             - name: GRAFANA_INTERNAL_URL
               value: "http://{{ include "gluesync.fullname" . }}-grafana:3000"
             - name: TZ
-              value: "UTC"
+              value: {{ include "gluesync.timezone" . | quote }}
+            {{- if include "gluesync.drOn" . }}
+            {{- include "gluesync.drEnv" . | nindent 12 }}
+            {{- end }}
             {{- with .Values.gluesyncCoreHub.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -47,6 +68,26 @@ spec:
             # Courier inbound: Core Hub's inbound server (GLUESYNC_COURIER_PORT, 8090), HTTPS like 1717
             - containerPort: 8090
               protocol: TCP
+            {{- if include "gluesync.drOn" . }}
+            - name: dr-sink
+              containerPort: 1718
+              protocol: TCP
+            - name: dr-control
+              containerPort: 1719
+              protocol: TCP
+            {{- end }}
+          {{- if include "gluesync.drOn" . }}
+          # Disaster recovery: a standby Core Hub serves nothing on 1717; its control port answers /health.
+          readinessProbe:
+            httpGet: { path: /health, port: 1719, scheme: HTTPS }
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /health, port: 1719, scheme: HTTPS }
+            initialDelaySeconds: 120
+            periodSeconds: 20
+            failureThreshold: 6
+          {{- else }}
           # GET /version is public; the Gluesync Kubernetes Operator (GKO) waits for Ready before it calls an update done.
           readinessProbe:
             httpGet: { path: /version, port: 1717, scheme: HTTPS }
@@ -57,6 +98,7 @@ spec:
             initialDelaySeconds: 120
             periodSeconds: 20
             failureThreshold: 6
+          {{- end }}
           resources:
             limits:
               cpu: {{ .Values.resources.gluesyncCoreHub.limits.cpu }}
@@ -67,9 +109,11 @@ spec:
           volumeMounts:
             - name: gluesync-core-hub
               mountPath: {{ .Values.persistence.coreHub.data.mountPath | default "/opt/gluesync/data" }}
+            {{- if not .Values.secrets.existingLicenseSecret }}
             - name: gluesync-license
               mountPath: {{ .Values.persistence.coreHub.data.mountPath | default "/opt/gluesync/data" }}/license.dat
               subPath: gs-license.dat
+            {{- end }}
             - name: gluesync-bootstrap
               mountPath: {{ .Values.persistence.coreHub.data.mountPath | default "/opt/gluesync/data" }}/bootstrap-core-hub.json
               subPath: bootstrap-core-hub.json
@@ -82,31 +126,47 @@ spec:
             - name: gluesync-core-hub-logs
               mountPath: {{ .Values.persistence.coreHub.logs.mountPath | default "/opt/gluesync/logs" }}
             {{- end }}
+            {{- if include "gluesync.drOn" . }}
+            - name: dr-chronos-data
+              mountPath: {{ .Values.disasterRecovery.chronosDir | default "/opt/gluesync/chronos" }}
+            {{- end }}
       volumes:
+        {{- if not .Values.secrets.existingLicenseSecret }}
         - name: gluesync-license
           secret:
-            secretName: {{ include "gluesync.fullname" . }}-shared
+            secretName: {{ include "gluesync.sharedSecretName" . }}
             items:
             - key: gs-license.dat
               path: gs-license.dat
+        {{- end }}
         - name: gluesync-bootstrap
+          {{- if .Values.bootstrap.existingSecret }}
+          secret:
+            secretName: {{ .Values.bootstrap.existingSecret }}
+            items:
+            - key: {{ .Values.bootstrap.existingSecretKey | default "bootstrap-core-hub.json" }}
+              path: bootstrap-core-hub.json
+          {{- else if .Values.bootstrap.asSecret }}
+          secret:
+            secretName: gluesync-bootstrap
+          {{- else }}
           configMap:
             name: gluesync-bootstrap
+          {{- end }}
         - name: gluesync-logback
           secret:
-            secretName: {{ include "gluesync.fullname" . }}-shared
+            secretName: {{ include "gluesync.sharedSecretName" . }}
             items:
             - key: logback.xml
               path: logback.xml
         - name: ssl-config
           secret:
-            secretName: {{ include "gluesync.fullname" . }}-shared
+            secretName: {{ include "gluesync.sharedSecretName" . }}
             items:
             - key: security-config.json
               path: security-config.json
         - name: gluesync-shared
-          secret:
-            secretName: {{ include "gluesync.fullname" . }}-shared
+          {{- include "gluesync.sharedVolume" . | nindent 10 }}
         - name: gluesync-core-hub
           persistentVolumeClaim:
             claimName: gluesync-core-hub
@@ -114,4 +174,9 @@ spec:
         - name: gluesync-core-hub-logs
           persistentVolumeClaim:
             claimName: gluesync-core-hub-logs
+        {{- end }}
+        {{- if include "gluesync.drOn" . }}
+        - name: dr-chronos-data
+          persistentVolumeClaim:
+            claimName: gluesync-chronos-data
         {{- end }}

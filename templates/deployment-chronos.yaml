@@ -20,6 +20,9 @@ spec:
         app.kubernetes.io/name: {{ include "gluesync.name" . }}-chronos
         app.kubernetes.io/instance: {{ .Release.Name }}
     spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: gluesync-chronos
           image: {{ include "gluesync.image" (dict "ctx" . "kind" "StatefulSet" "name" (printf "%s-chronos" (include "gluesync.fullname" .)) "container" "gluesync-chronos" "image" .Values.gluesyncChronos.image "tag" .Values.gluesyncChronos.tag) | quote }}
@@ -29,9 +32,14 @@ spec:
             - name: SSL_SKIP_VERIFY
               value: "true"
             - name: TZ
-              value: "UTC"
+              value: {{ include "gluesync.timezone" . | quote }}
             - name: GLUESYNC_HOST
               value: "https://{{ include "gluesync.fullname" . }}-core-hub:1717"
+            {{- if include "gluesync.drOn" . }}
+            # Disaster recovery: Chronos runs only while its Core Hub is the serving active site.
+            - name: GS_DR_CONTROL_URL
+              value: "https://{{ include "gluesync.drName" . }}:1719"
+            {{- end }}
           ports:
             - containerPort: 1717
               protocol: TCP
@@ -67,11 +75,10 @@ spec:
             {{- end }}
       volumes:
         - name: gluesync-shared
-          secret:
-            secretName: {{ include "gluesync.fullname" . }}-shared
+          {{- include "gluesync.sharedVolume" . | nindent 10 }}
         - name: gluesync-jks
           secret:
-            secretName: {{ include "gluesync.fullname" . }}-shared
+            secretName: {{ include "gluesync.sharedSecretName" . }}
             items:
             - key: gluesync.com.jks
               path: gluesync.com.jks

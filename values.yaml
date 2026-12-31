@@ -3,14 +3,57 @@ replicaCount: 1
 image:
   pullPolicy: Always
 
+# Secrets (type kubernetes.io/dockerconfigjson) in the release namespace with the login of the
+# registry the images come from, used by every pod of the chart. Only for a registry that asks for one
+# (README, "Install from your own registry"):
+#   imagePullSecrets:
+#     - name: registry-login
+imagePullSecrets: []
+
 service:
   type: NodePort
+
+# Traefik objects of the chart (IngressRoute, Middleware, ServersTransport, TLSOption).
+# false: none is rendered, so the chart installs on a cluster without the Traefik CRDs.
+# Core Hub is then reached inside the cluster only (Service <release>-gluesync-core-hub,
+# port 1717) or through its tunnel to Gluesync Connect.
+ingress:
+  enabled: true
+
+# Traefik image the deploy-*.sh scripts install (with the upstream Traefik chart): molo17/traefik is
+# upstream Traefik with the MOLO17 error pages and their gluesyncerrorpages plugin baked in.
+reverseProxy:
+  image: "molo17/traefik"
+  tag: "3.8.3.4"
+
+# MOLO17 error pages on the websecure routes (Middleware <release>-error-pages, plugin
+# gluesyncerrorpages in mode wrap). Needs Traefik on molo17/traefik with the plugin enabled, as the
+# deploy-*.sh scripts install it; they set it to false when they find another Traefik. Set it to
+# false when you bring your own Traefik without the plugin, or every route answers an error.
+errorPages:
+  enabled: true
+
+# Who can open Grafana (/grafana) and Prometheus (/prometheus) through the ingress.
+# coreHubSession: only users signed in to Core Hub get through (Traefik asks Core Hub
+# whether the browser's session is valid). Grafana then needs no login of its own:
+# signed-in users see the dashboards read-only, and editing still needs the Grafana
+# admin login. Set it to false for the previous behaviour: Grafana's own login only,
+# and Prometheus open to anyone who reaches the host.
+monitoringAccess:
+  coreHubSession: true
+  # Also gate Prometheus. Set to false only when something outside the cluster reads
+  # /prometheus without a Core Hub session (Grafana inside the cluster is not affected).
+  prometheus: true
+
+# Time zone (TZ) of Core Hub, Chronos and GKO. Chronos schedules
+# run in this zone. An IANA name such as "Europe/Rome".
+timezone: "UTC"
 
 gluesyncCoreHub:
   name: "core-hub"
   image: "molo17/gluesync-core-hub"
-  tag: "latest" # Specify version tag here (e.g., "2.2.6.1" or "latest")
-  # Extra environment variables for the Core Hub container, as a list of Kubernetes env entries. Empty by default.
+  tag: "2.3.3.6" # Core Hub release
+  # More environment variables of the Core Hub container, as env entries ({name, value}).
   # Example (cap the JVM heap and enable native memory tracking):
   # extraEnv:
   #   - name: JAVA_TOOL_OPTIONS
@@ -20,12 +63,19 @@ gluesyncCoreHub:
 gluesyncChronos:
   name: "chronos"
   image: "molo17/gluesync-chronos"
-  tag: "latest" # Specify version tag here (e.g., "0.0.xyz for its beta channel", "latest")
+  tag: "2026.1.10" # Chronos release
 
 grafana:
   name: "grafana"
   image: "molo17/grafana"
-  tag: "13.0.11.dashboard3" # never "latest": that tag is a Windows image and cannot start on Linux nodes
+  # Never "latest": molo17/grafana:latest is a Windows image and cannot start on Linux nodes.
+  tag: "13.4.1.dashboard5"
+  adminUser: "admin"
+  adminPassword: "password" # change it, or use existingSecret
+  # Name of an existing Secret with the admin password. When set, adminPassword is ignored.
+  existingSecret: ""
+  existingSecretPasswordKey: "admin-password"
+  existingSecretUserKey: "" # e.g. "admin-user" to take the user from the Secret too
   # Host names users reach Gluesync on, when a proxy in front rewrites the Host header (e.g. "gluesync.example.com").
   # Grafana rejects signed-in requests whose Origin does not match the Host it receives ("origin not allowed"),
   # which leaves every dashboard panel empty. Space-separated; leave empty when the Host header reaches Traefik unchanged.
@@ -34,7 +84,12 @@ grafana:
 prometheus:
   name: "prometheus"
   image: "molo17/prometheus"
-  tag: "3.15.1" # never "latest": that tag is a Windows image and cannot start on Linux nodes
+  # Never "latest": molo17/prometheus:latest is a Windows image and cannot start on Linux nodes.
+  tag: "3.17.0.1"
+  # The image runs as nobody (65534). fsGroup makes a fresh volume writable for it.
+  # Set to null to render no pod securityContext (Helm merges {} with this default).
+  podSecurityContext:
+    fsGroup: 65534
 
 # Global persistence settings (can be overridden per service)
 persistence:
@@ -111,12 +166,24 @@ resources:
 # Secrets - these should be provided during deployment
 # You can override these with --set-file or by creating a secrets.yaml
 secrets:
-  jks: "" # Java KeyStore (base64 will be applied automatically)
+  jks: "" # Java KeyStore, already base64-encoded
   securityConfig: "" # security-config.json content
   license: "" # gs-license.dat content
   logback: "" # logback.xml content
   cert: "" # gluesync-cert.pem content
   key: "" # gluesync-key.pem content
+  # Use Secrets you manage yourself (Sealed Secrets, External Secrets, kubectl...).
+  # When set, the chart does not render the Secret and the values above are ignored.
+  existingSecret: "" # keys: gluesync.com.jks, security-config.json, gs-license.dat, logback.xml, gluesync-cert.pem, gluesync-key.pem
+  existingTlsSecret: "" # type kubernetes.io/tls (tls.crt, tls.key); used by GKO
+  existingLicenseSecret: "" # name of a Secret that holds the license; the chart then renders no license
+  existingLicenseSecretKey: "gs-license.dat"
+
+# bootstrap-core-hub.json holds the storageKey and the apiTokenSecret of Core Hub.
+bootstrap:
+  asSecret: false # true: render it as the Secret gluesync-bootstrap instead of a ConfigMap
+  existingSecret: "" # name of an existing Secret with the file; nothing is rendered
+  existingSecretKey: "bootstrap-core-hub.json"
 
 # Gluesync Kubernetes Operator (GKO): updates Core Hub and the modules from the Core Hub
 # UI (it takes Conductor's place on Kubernetes) or when spec.version of the GluesyncPlatform
@@ -124,8 +191,13 @@ secrets:
 operator:
   enabled: true
   image: "molo17/gluesync-operator"
-  tag: "latest" # pin a release for anything but a quick test (see README)
+  tag: "0.4.11" # Gluesync Kubernetes Operator release
   updatePolicy: ui # ui | gitops (gitops: the UI cannot start updates; change spec.version in Git)
+  # true: `helm upgrade` keeps the versions GKO set, read back from the
+  # cluster with `lookup`. `helm template` and Argo CD cannot look up, so they always
+  # render the tags above. false: the tags above always win, with any tool; use it
+  # with updatePolicy gitops when Git holds the versions.
+  keepLiveVersions: true
   # GKO's own update. GKO lists itself in the Core Hub UI and, when it is updated
   # (or Core Hub is, and GKO is not pinned), changes its own image last, once no
   # update has run for delaySeconds. Never with updatePolicy gitops: Git sets
@@ -141,6 +213,20 @@ operator:
   maintenance:
     disabled: false
     drainTimeoutSeconds: 600
+  # What GKO builds when the Core Hub UI sets up disaster recovery (Settings,
+  # Disaster Recovery): the Service of ports 1718/1719 and the peer endpoints.
+  # Nothing here turns it on. See README, "Disaster recovery".
+  disasterRecovery: {}
+    # service:
+    #   type: LoadBalancer   # LoadBalancer | NodePort | ClusterIP (you publish 1718/1719 yourself)
+    #   annotations: {}      # e.g. an internal load balancer
+    #   loadBalancerIP: ""
+    #   loadBalancerSourceRanges: []   # the other site
+    #   sinkNodePort: 0
+    #   controlNodePort: 0
+    # peerSink: ""           # GS_DR_PEER_SINK host:port, when the other site publishes 1718 elsewhere
+    # peerControlURL: ""     # GS_DR_PEER_CONTROL_URL, when it publishes 1719 elsewhere
+    # chronosDataOwner: true # only for a Core Hub with a runAsUser: false leaves out GKO's root chown init container
   resources:
     requests:
       cpu: "50m"
@@ -150,3 +236,40 @@ operator:
       cpu: "500m"
       memory: "256Mi"
       ephemeral-storage: "256Mi" # container logs count against it
+
+# Disaster recovery (DR) set up by hand: a pair of sites, the active one serves
+# and the standby follows it. With GKO the Core Hub UI sets a pair up for you
+# (Settings, Disaster Recovery): leave this off then, and shape what GKO builds
+# with operator.disasterRecovery. Use this for a pair kept in Git or without
+# GKO. See README, "Disaster recovery".
+disasterRecovery:
+  enabled: false
+  nodeId: ""               # GS_DR_NODE_ID of this site, e.g. site-a: lower case, digits, "-", up to 32
+  peerUrl: ""              # GS_DR_PEER_URL: https://<address of the other site>:1717; only its host is used
+  bootstrapActive: false   # GS_DR_BOOTSTRAP_ACTIVE: true on the first site, for its first start only
+  failoverMode: manual     # manual | witness
+  witnessUrl: ""           # GS_DR_WITNESS_URL, with failoverMode witness
+  leaseTtlSeconds: 30      # GS_DR_LEASE_TTL_SECONDS, with a witness (20 to 600)
+  peerSink: ""             # GS_DR_PEER_SINK host:port, when the other site publishes 1718 elsewhere
+  peerControlUrl: ""       # GS_DR_PEER_CONTROL_URL, when it publishes 1719 elsewhere
+  # The shared secret (the same on both sites, at least 32 characters) and the
+  # operator token of this site. Prefer a Secret you manage.
+  existingSecret: ""
+  sharedSecretKey: shared-secret
+  adminTokenKey: admin-token
+  sharedSecret: ""         # only without existingSecret: openssl rand -hex 32
+  adminToken: ""           # only without existingSecret: openssl rand -hex 32
+  # Where Core Hub mounts the Chronos data (GS_DR_CHRONOS_DIR), so Chronos is
+  # replicated. Keep it under /opt/gluesync: the Core Hub image gives that tree to
+  # its user (1017) when it starts.
+  chronosDir: /opt/gluesync/chronos
+  extraEnv: []             # more GS_DR_* variables, as env entries ({name, value})
+  # Publishes 1718 (replication sink) and 1719 (control port) to the other site.
+  service:
+    type: LoadBalancer     # LoadBalancer | NodePort | ClusterIP
+    annotations: {}
+    loadBalancerClass: ""
+    loadBalancerIP: ""
+    loadBalancerSourceRanges: []
+    sinkNodePort: ""
+    controlNodePort: ""

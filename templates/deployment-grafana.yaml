@@ -23,14 +23,31 @@ spec:
         app.kubernetes.io/name: {{ include "gluesync.name" . }}-grafana
         app.kubernetes.io/instance: {{ .Release.Name }}
     spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: grafana
           image: {{ include "gluesync.image" (dict "ctx" . "kind" "Deployment" "name" (printf "%s-grafana" (include "gluesync.fullname" .)) "container" "grafana" "image" (.Values.grafana.image | default "grafana/grafana") "tag" .Values.grafana.tag) | quote }}
           env:
             - name: GF_SECURITY_ADMIN_USER
-              value: "admin"
+              {{- if and .Values.grafana.existingSecret .Values.grafana.existingSecretUserKey }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.grafana.existingSecret }}
+                  key: {{ .Values.grafana.existingSecretUserKey }}
+              {{- else }}
+              value: {{ .Values.grafana.adminUser | default "admin" | quote }}
+              {{- end }}
             - name: GF_SECURITY_ADMIN_PASSWORD
-              value: "password"
+              {{- if .Values.grafana.existingSecret }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.grafana.existingSecret }}
+                  key: {{ .Values.grafana.existingSecretPasswordKey | default "admin-password" }}
+              {{- else }}
+              value: {{ required "grafana.adminPassword or grafana.existingSecret is required" .Values.grafana.adminPassword | quote }}
+              {{- end }}
             - name: GF_SERVER_ROOT_URL
               value: "https://%(domain)s/grafana/"
             - name: GF_SERVER_SERVE_FROM_SUB_PATH
@@ -39,6 +56,14 @@ spec:
             # X-Frame-Options: deny and the browser leaves the Grafana page blank
             - name: GF_SECURITY_ALLOW_EMBEDDING
               value: "true"
+            {{- if and .Values.ingress.enabled .Values.monitoringAccess.coreHubSession }}
+            # No Grafana login: only users signed in to Core Hub get here (the core-hub-session
+            # middleware). They see the dashboards read-only; editing still needs the admin login
+            - name: GF_AUTH_ANONYMOUS_ENABLED
+              value: "true"
+            - name: GF_AUTH_ANONYMOUS_ORG_ROLE
+              value: "Viewer"
+            {{- end }}
             {{- with .Values.grafana.trustedOrigins }}
             # A proxy in front rewrites the Host header: trust the names users browse to, or Grafana
             # answers every panel query 403 "origin not allowed"

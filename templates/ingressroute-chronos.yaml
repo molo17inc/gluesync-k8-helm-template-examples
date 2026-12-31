@@ -1,3 +1,4 @@
+{{- if .Values.ingress.enabled }}
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
@@ -16,6 +17,9 @@ spec:
       kind: Rule
       priority: 10
       middlewares:
+        {{- if .Values.errorPages.enabled }}
+        - name: {{ include "gluesync.fullname" . }}-error-pages
+        {{- end }}
         - name: {{ include "gluesync.fullname" . }}-chronos
       services:
         - name: {{ include "gluesync.fullname" . }}-chronos
@@ -23,3 +27,4 @@ spec:
           scheme: https
           serversTransport: insecure-transport
   tls: {}
+{{- end }}

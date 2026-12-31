@@ -32,7 +32,12 @@ helm install traefik traefik/traefik \
   --version 42.3.2 \
   --namespace gluesync-dev --create-namespace \
   --set service.spec.type=NodePort \
-  --set providers.kubernetesCRD.enabled=true
+  --set providers.kubernetesCRD.enabled=true \
+  --set image.registry=docker.io \
+  --set image.repository=molo17/traefik \
+  --set image.tag=<reverseProxy.tag in values.yaml> \
+  --set versionOverride=v<the first three numbers of that tag> \
+  --set "additionalArguments={--experimental.localPlugins.gluesyncerrorpages.moduleName=github.com/molo17/gluesyncerrorpages}"
 
 # 2. Install Gluesync
 helm install gluesync . --namespace gluesync-dev
@@ -214,9 +219,11 @@ This allows Traefik to communicate with CoreHub and Chronos over HTTPS using sel
 
 ### Using Custom Certificates
 
-To use your own certificates, update the `secret-tls.yaml` with your cert and key. The certificates are used by:
+To use your own certificates, set `secrets.cert` and `secrets.key`, or create the Secrets yourself and set `secrets.existingSecret` and `secrets.existingTlsSecret` (see "Secrets and GitOps" in README.md). The certificates are used by:
 - **Frontend**: Traefik TLS termination
 - **Backend**: CoreHub, Chronos, and other services
+
+To keep only the license in a Secret of your own, set `secrets.existingLicenseSecret` (same section of README.md).
 
 ---
 

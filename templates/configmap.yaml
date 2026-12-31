@@ -1,3 +1,4 @@
+{{- if and (not .Values.bootstrap.existingSecret) (not .Values.bootstrap.asSecret) }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -5,3 +6,12 @@ metadata:
 data:
   bootstrap-core-hub.json: |-
     {{ .Files.Get "bootstrap-core-hub.json" | nindent 4 }}
+{{- else if and (not .Values.bootstrap.existingSecret) .Values.bootstrap.asSecret }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: gluesync-bootstrap
+type: Opaque
+data:
+  bootstrap-core-hub.json: {{ .Files.Get "bootstrap-core-hub.json" | b64enc | quote }}
+{{- end }}

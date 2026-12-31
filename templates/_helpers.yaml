@@ -14,7 +14,8 @@
 {{- /*
 gluesync.image: the image of a workload's container. With the Gluesync Kubernetes
 Operator (GKO) on, the tag GKO set wins over values.yaml, so `helm upgrade` never reverts an
-update. Args: dict "ctx" . "kind" "StatefulSet" "name" <workload> "container" <name> "image" <repo> "tag" <tag>
+update. `lookup` needs a live cluster: under `helm template` and Argo CD it finds
+nothing and the values.yaml tag is rendered (see gluesync.keepLiveVersions). Args: dict "ctx" . "kind" "StatefulSet" "name" <workload> "container" <name> "image" <repo> "tag" <tag>
 Optional "newerTagWins" true: a values.yaml tag that is a higher X.Y.Z than the live
 one still wins (GKO's own image: a newer kit upgrades GKO, an older one never
 downgrades the version GKO moved itself to).
@@ -24,7 +25,7 @@ molo17/prometheus:latest are Windows images that cannot start on Linux nodes).
 */ -}}
 {{- define "gluesync.image" -}}
 {{- $img := printf "%s:%s" .image (toString .tag) -}}
-{{- if .ctx.Values.operator.enabled -}}
+{{- if include "gluesync.keepLiveVersions" .ctx -}}
 {{- $live := lookup "apps/v1" .kind .ctx.Release.Namespace .name -}}
 {{- if $live -}}
 {{- $liveImg := "" -}}
@@ -43,4 +44,117 @@ molo17/prometheus:latest are Windows images that cannot start on Linux nodes).
 {{- end -}}
 {{- end -}}
 {{- $img -}}
+{{- end -}}
+
+{{- /*
+gluesync.keepLiveVersions: non-empty when the chart keeps the versions the operator
+set (it reads them back with `lookup`). Off with the operator, or with
+operator.keepLiveVersions=false, so the values.yaml tags always win (GitOps).
+*/ -}}
+{{- define "gluesync.keepLiveVersions" -}}
+{{- if and .Values.operator.enabled (ne (toString .Values.operator.keepLiveVersions) "false") -}}true{{- end -}}
+{{- end -}}
+
+{{- /* gluesync.sharedSecretName: the Secret with the keystore, license, security config and logback. */ -}}
+{{- define "gluesync.sharedSecretName" -}}
+{{- .Values.secrets.existingSecret | default (printf "%s-shared" (include "gluesync.fullname" .)) -}}
+{{- end -}}
+
+{{- /*
+gluesync.sharedVolume: the source of the "gluesync-shared" volume of Core Hub and Chronos.
+With secrets.existingLicenseSecret the license is projected into the same directory. No subPath
+on that mount, so the kubelet refreshes a replaced license without a restart. The license source
+comes last: it wins over a gs-license.dat that secrets.existingSecret still holds.
+*/ -}}
+{{- define "gluesync.sharedVolume" -}}
+{{- if .Values.secrets.existingLicenseSecret -}}
+projected:
+  sources:
+    - secret:
+        name: {{ include "gluesync.sharedSecretName" . }}
+    - secret:
+        name: {{ .Values.secrets.existingLicenseSecret | quote }}
+        items:
+          - key: {{ .Values.secrets.existingLicenseSecretKey | default "gs-license.dat" | quote }}
+            path: gs-license.dat
+{{- else -}}
+secret:
+  secretName: {{ include "gluesync.sharedSecretName" . }}
+{{- end -}}
+{{- end -}}
+
+{{- /* gluesync.tlsSecretName: the kubernetes.io/tls Secret the operator serves its API with. */ -}}
+{{- define "gluesync.tlsSecretName" -}}
+{{- .Values.secrets.existingTlsSecret | default (printf "%s-tls" (include "gluesync.fullname" .)) -}}
+{{- end -}}
+
+{{- /* gluesync.timezone: TZ of Core Hub, Chronos and the operator. Chronos schedules run in it. */ -}}
+{{- define "gluesync.timezone" -}}
+{{- .Values.timezone | default "UTC" -}}
+{{- end -}}
+
+{{- /* gluesync.drName: the Service and Secret of a disaster-recovery pair set up by hand. */ -}}
+{{- define "gluesync.drName" -}}
+{{- printf "%s-dr" (include "gluesync.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- /* gluesync.drSecretName: the Secret with the shared secret and the operator token. */ -}}
+{{- define "gluesync.drSecretName" -}}
+{{- .Values.disasterRecovery.existingSecret | default (include "gluesync.drName" .) -}}
+{{- end -}}
+
+{{- /* gluesync.drOn: non-empty when a disaster-recovery pair is set up by hand. It needs the Chronos data in a claim. */ -}}
+{{- define "gluesync.drOn" -}}
+{{- if .Values.disasterRecovery.enabled -}}
+{{- if not (and .Values.persistence.enabled .Values.persistence.chronos.enabled .Values.persistence.chronos.data.enabled) -}}
+{{- fail "disasterRecovery.enabled needs persistence.chronos.data.enabled: Core Hub replicates the Chronos data from its claim" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{- /* gluesync.drEnv: the GS_DR_* variables of Core Hub. */ -}}
+{{- define "gluesync.drEnv" -}}
+{{- $dr := .Values.disasterRecovery -}}
+- name: GS_DR_ENABLED
+  value: "true"
+- name: GS_DR_NODE_ID
+  value: {{ required "disasterRecovery.nodeId is required" $dr.nodeId | quote }}
+- name: GS_DR_PEER_URL
+  value: {{ required "disasterRecovery.peerUrl is required" $dr.peerUrl | quote }}
+- name: GS_DR_FAILOVER_MODE
+  value: {{ $dr.failoverMode | default "manual" | quote }}
+{{- if eq ($dr.failoverMode | default "manual") "witness" }}
+- name: GS_DR_WITNESS_URL
+  value: {{ required "disasterRecovery.witnessUrl is required with failoverMode witness" $dr.witnessUrl | quote }}
+- name: GS_DR_LEASE_TTL_SECONDS
+  value: {{ $dr.leaseTtlSeconds | default 30 | quote }}
+{{- end }}
+{{- if $dr.bootstrapActive }}
+- name: GS_DR_BOOTSTRAP_ACTIVE
+  value: "true"
+{{- end }}
+- name: GS_DR_CHRONOS_DIR
+  value: {{ $dr.chronosDir | default "/opt/gluesync/chronos" | quote }}
+{{- with $dr.peerSink }}
+- name: GS_DR_PEER_SINK
+  value: {{ . | quote }}
+{{- end }}
+{{- with $dr.peerControlUrl }}
+- name: GS_DR_PEER_CONTROL_URL
+  value: {{ . | quote }}
+{{- end }}
+- name: GS_DR_SHARED_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "gluesync.drSecretName" . }}
+      key: {{ $dr.sharedSecretKey | default "shared-secret" }}
+- name: GS_DR_ADMIN_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "gluesync.drSecretName" . }}
+      key: {{ $dr.adminTokenKey | default "admin-token" }}
+{{- with $dr.extraEnv }}
+{{ toYaml . }}
+{{- end }}
 {{- end -}}

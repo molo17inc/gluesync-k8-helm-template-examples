@@ -1,0 +1,22 @@
+{{- if and .Values.ingress.enabled .Values.errorPages.enabled }}
+# MOLO17 error pages, as in the Docker kits: the gluesyncerrorpages local plugin of molo17/traefik
+# replaces browser-facing 404, 500, 502, 503 and 504 answers with the Gluesync pages (mode wrap) and
+# leaves every other response untouched. It is on every websecure route of the chart; the Courier
+# entry point keeps its JSON errors. Needs Traefik on molo17/traefik with the plugin enabled
+# (--experimental.localPlugins.gluesyncerrorpages.moduleName=github.com/molo17/gluesyncerrorpages),
+# which is how the deploy-*.sh scripts install it.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {{ include "gluesync.fullname" . }}-error-pages
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ include "gluesync.name" . }}-error-pages
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  plugin:
+    gluesyncerrorpages:
+      root: /gluesync/error-pages
+      mode: wrap
+{{- end }}

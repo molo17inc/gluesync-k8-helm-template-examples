@@ -24,9 +24,8 @@ data:
           insecure_skip_verify: true
         static_configs:
           - targets: ['{{ include "gluesync.fullname" . }}-core-hub:1717']
-      # Chronos serves /metrics over TLS on its API port (the Chronos Grafana dashboard reads job="gluesync-chronos";
-      # GKO's ChronosScrape check looks for this job).
       - job_name: 'gluesync-chronos'
+        # Chronos (scheduler) /metrics, read by the Chronos dashboard
         scheme: https
         tls_config:
           insecure_skip_verify: true

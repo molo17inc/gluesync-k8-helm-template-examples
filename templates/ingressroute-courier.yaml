@@ -1,3 +1,4 @@
+{{- if .Values.ingress.enabled }}
 # Courier inbound endpoints: Traefik's `courier` entry point (HTTPS on 8090, see the deploy-*.sh
 # Traefik install) forwards /api-inbound/ to Core Hub's own inbound server on port 8090.
 # Since Core Hub 2.3.2.2 that server speaks HTTPS whenever Core Hub does, and this chart always runs
@@ -25,3 +26,4 @@ spec:
           scheme: https
           serversTransport: insecure-transport
   tls: {}
+{{- end }}

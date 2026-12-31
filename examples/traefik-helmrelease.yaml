@@ -14,6 +14,17 @@ spec:
         name: traefik
         namespace: flux-system
   values:
+    # molo17/traefik: upstream Traefik with the MOLO17 error pages and their gluesyncerrorpages plugin,
+    # which the Gluesync chart's error-pages Middleware uses (set errorPages.enabled=false without it).
+    # Tag: reverseProxy.tag in values.yaml.
+    image:
+      registry: docker.io
+      repository: molo17/traefik
+      tag: "3.8.3.4"
+    # The chart checks the Traefik version; molo17/traefik tags carry a build number, so give it the upstream one
+    versionOverride: "v3.8.3"
+    additionalArguments:
+      - --experimental.localPlugins.gluesyncerrorpages.moduleName=github.com/molo17/gluesyncerrorpages
     deployment:
       kind: Deployment
     service:
